@@ -1,0 +1,43 @@
+diff --git a/gui/Android.mk b/gui/Android.mk
+--- a/gui/Android.mk
++++ b/gui/Android.mk
+@@ -151,9 +151,20 @@ endef
+ 
+ TWRP_RES := $(LOCAL_PATH)/theme/common/fonts
+-TWRP_RES += $(LOCAL_PATH)/theme/common/languages
+-ifeq ($(TW_EXTRA_LANGUAGES),true)
+-    TWRP_RES += $(LOCAL_PATH)/theme/extra-languages/fonts
+-    TWRP_RES += $(LOCAL_PATH)/theme/extra-languages/languages
++ifneq ($(strip $(TW_LANGUAGE_WHITELIST)),)
++    TWRP_LANGUAGE_RES := $(foreach language,$(TW_LANGUAGE_WHITELIST),$(firstword $(wildcard $(LOCAL_PATH)/theme/common/languages/$(language).xml) $(wildcard $(LOCAL_PATH)/theme/extra-languages/languages/$(language).xml)))
++ifneq ($(words $(TW_LANGUAGE_WHITELIST)),$(words $(TWRP_LANGUAGE_RES)))
++    $(error TW_LANGUAGE_WHITELIST contains an unknown language: $(TW_LANGUAGE_WHITELIST))
++endif
++    TWRP_LANGUAGE_FONT_RES := $(foreach font,$(TW_LANGUAGE_FONT_WHITELIST),$(firstword $(wildcard $(TW_LANGUAGE_FONT_PATH)/$(font)) $(wildcard $(LOCAL_PATH)/theme/extra-languages/fonts/$(font))))
++ifneq ($(words $(TW_LANGUAGE_FONT_WHITELIST)),$(words $(TWRP_LANGUAGE_FONT_RES)))
++    $(error TW_LANGUAGE_FONT_WHITELIST contains an unknown font: $(TW_LANGUAGE_FONT_WHITELIST))
++endif
++else
++    TWRP_RES += $(LOCAL_PATH)/theme/common/languages
++ifeq ($(TW_EXTRA_LANGUAGES),true)
++    TWRP_RES += $(LOCAL_PATH)/theme/extra-languages/fonts
++    TWRP_RES += $(LOCAL_PATH)/theme/extra-languages/languages
++endif
+ endif
+ 
+ ifeq ($(TW_CUSTOM_THEME),)
+@@ -217,6 +228,14 @@ TWRP_RES_GEN := $(intermediates)/twrp
+ $(TWRP_RES_GEN):
+ 	mkdir -p $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)
+ 	cp -fr $(TWRP_RES) $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)
++ifneq ($(strip $(TW_LANGUAGE_WHITELIST)),)
++	mkdir -p $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)/languages
++	cp -f $(TWRP_LANGUAGE_RES) $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)/languages
++ifneq ($(strip $(TWRP_LANGUAGE_FONT_RES)),)
++	mkdir -p $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)/fonts
++	cp -f $(TWRP_LANGUAGE_FONT_RES) $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)/fonts
++endif
++endif
+ 	cp -fr $(TWRP_THEME_LOC)/* $(TARGET_RECOVERY_ROOT_OUT)$(TWRES_PATH)
+ 
+ LOCAL_GENERATED_SOURCES := $(TWRP_RES_GEN)

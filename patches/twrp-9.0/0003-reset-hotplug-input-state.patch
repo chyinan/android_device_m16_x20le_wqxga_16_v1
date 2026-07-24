@@ -1,0 +1,11 @@
+diff --git a/minuitwrp/events.cpp b/minuitwrp/events.cpp
+--- a/minuitwrp/events.cpp
++++ b/minuitwrp/events.cpp
+@@ -178,6 +178,7 @@ static int vk_init(struct ev *e)
+     int i;
+ 
+     e->vk_count = 0;
++    e->ignored = 0;
+ 
+     len = strlen(vk_path);
+     len = ioctl(e->fd->fd, EVIOCGNAME(sizeof(e->deviceName)), e->deviceName);

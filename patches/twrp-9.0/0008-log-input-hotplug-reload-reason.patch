@@ -1,0 +1,19 @@
+diff --git a/minuitwrp/events.cpp b/minuitwrp/events.cpp
+--- a/minuitwrp/events.cpp
++++ b/minuitwrp/events.cpp
+@@ -802,10 +802,10 @@ int ev_get(struct input_event *ev, int timeout_ms)
+         struct stat st;
+         unsigned currentInputNodeCount = count_input_event_nodes();
+-        bool inputDirectoryChanged = currentInputNodeCount != lastInputNodeCount;
+-        if (stat("/dev/input", &st) >= 0 && st.st_mtime > lastInputMTime)
+-            inputDirectoryChanged = true;
+-        if (inputDirectoryChanged)
++        bool nodeCountChanged = currentInputNodeCount != lastInputNodeCount;
++        bool inputMTimeChanged = stat("/dev/input", &st) >= 0 && st.st_mtime > lastInputMTime;
++        if (inputMTimeChanged || nodeCountChanged)
+         {
+-            LOGI("Reloading input devices\n");
++            LOGI("Reloading input devices (mtime_changed=%d, node_count=%u->%u)\n",
++                 inputMTimeChanged, lastInputNodeCount, currentInputNodeCount);
+             ev_exit();
+             ev_init();

@@ -1,0 +1,7 @@
+# 所有文本文件强制 LF 换行符 — AOSP 和 TWRP 构建系统要求 Unix 行尾
+* text=auto eol=lf
+
+# 二进制文件
+*.ttf binary
+*.img binary
+*.zip binary

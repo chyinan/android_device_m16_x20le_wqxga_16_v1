@@ -1,0 +1,31 @@
+diff --git a/prebuilt/Android.mk b/prebuilt/Android.mk
+index 17636ae..605da57 100644
+--- a/prebuilt/Android.mk
++++ b/prebuilt/Android.mk
+@@ -60,8 +60,10 @@ ifneq ($(TW_OZIP_DECRYPT_KEY),)
+     RELINK_SOURCE_FILES += $(TARGET_RECOVERY_ROOT_OUT)/sbin/ozip_decrypt
+ endif
+ ifneq ($(TARGET_ARCH), x86_64)
++ifneq ($(TW_EXCLUDE_32_BIT_LINKER), true)
+     RELINK_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/linker
+ endif
++endif
+ ifeq ($(TARGET_ARCH), x86_64)
+     RELINK_SOURCE_FILES += $(TARGET_OUT_EXECUTABLES)/linker64
+ endif
+@@ -384,6 +386,7 @@ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -gt 25; echo $$?),0)
+     endif
+ endif
+ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -gt 27; echo $$?),0)
++ifneq ($(TW_EXCLUDE_UBSAN_RUNTIME), true)
+     ifeq ($(TARGET_ARCH), arm64)
+         RELINK_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libclang_rt.ubsan_standalone-aarch64-android.so
+     endif
+@@ -402,6 +405,7 @@ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -gt 27; echo $$?),0)
+     ifeq ($(TARGET_ARCH), mips64)
+         RELINK_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libclang_rt.ubsan_standalone-mips64-android.so
+     endif
++endif
+     RELINK_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/liblogwrap.so
+     RELINK_SOURCE_FILES += $(TARGET_OUT_SHARED_LIBRARIES)/libext2_misc.so
+ endif

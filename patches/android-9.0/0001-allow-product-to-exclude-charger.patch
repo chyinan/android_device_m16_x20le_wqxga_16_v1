@@ -1,0 +1,23 @@
+diff --git a/target/product/embedded.mk b/target/product/embedded.mk
+index 69cf102..ce730ca 100644
+--- a/target/product/embedded.mk
++++ b/target/product/embedded.mk
+@@ -29,7 +29,6 @@ PRODUCT_PACKAGES += \
+     blank_screen \
+     bootanimation \
+     bootstat \
+-    charger \
+     cmd \
+     crash_dump \
+     debuggerd\
+@@ -85,6 +84,10 @@ PRODUCT_PACKAGES += \
+     vndservice \
+     vndservicemanager \
+ 
++ifneq ($(TW_EXCLUDE_CHARGER), true)
++PRODUCT_PACKAGES += charger
++endif
++
+ # VINTF data
+ PRODUCT_PACKAGES += \
+     device_compatibility_matrix.xml \

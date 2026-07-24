@@ -1,0 +1,4 @@
+# ELAN USB HID 触摸与 framebuffer 的最小权限。
+/dev/input/*              0660   root       input
+/dev/graphics/fb0         0660   root       graphics
+/dev/bus/usb/*            0660   root       usb

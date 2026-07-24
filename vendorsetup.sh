@@ -1,0 +1,2 @@
+add_lunch_combo omni_x20le_wqxga_16_v1-eng
+add_lunch_combo twrp_x20le_wqxga_16_v1-eng

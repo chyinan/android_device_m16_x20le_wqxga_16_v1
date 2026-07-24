@@ -1,0 +1,520 @@
+--- a/Android.mk
++++ b/Android.mk
+@@ -957,7 +957,7 @@
+     include $(commands_TWRP_local_path)/ozip_decrypt/Android.mk
+ endif
+ 
+-ifeq ($(TW_INCLUDE_CRYPTO), true)
++ifneq ($(filter true,$(TW_INCLUDE_CRYPTO) $(TW_BUILD_FDE_PROBE)),)
+     include $(commands_TWRP_local_path)/crypto/fde/Android.mk
+     include $(commands_TWRP_local_path)/crypto/scrypt/Android.mk
+     ifeq ($(TW_INCLUDE_CRYPTO_FBE), true)
+--- a/crypto/fde/Android.mk
++++ b/crypto/fde/Android.mk
+@@ -1,5 +1,5 @@
+ LOCAL_PATH := $(call my-dir)
+-ifeq ($(TW_INCLUDE_CRYPTO), true)
++ifneq ($(filter true,$(TW_INCLUDE_CRYPTO) $(TW_BUILD_FDE_PROBE)),)
+ include $(CLEAR_VARS)
+ 
+ LOCAL_MODULE := libcryptfsfde
+@@ -14,6 +14,7 @@
+     LOCAL_CPPFLAGS := -std=c++11
+ endif
+ 
++ifeq ($(TW_INCLUDE_CRYPTO),true)
+ ifeq ($(shell test $(PLATFORM_SDK_VERSION) -ge 26; echo $$?),0)
+     #8.0 or higher
+     LOCAL_C_INCLUDES +=  external/boringssl/src/include
+@@ -41,6 +42,11 @@
+         LOCAL_CFLAGS += -DTW_KEYMASTER_MAX_API=0
+     endif
+ endif
++else
++    # M16 探针只接受普通 scrypt，不需要 API 26 的 FBE 或 Keymaster 服务闭包。
++    LOCAL_C_INCLUDES += external/boringssl/src/include
++    LOCAL_CFLAGS += -DTW_KEYMASTER_MAX_API=1
++endif
+ ifeq ($(TARGET_HW_DISK_ENCRYPTION),true)
+     ifeq ($(TARGET_CRYPTFS_HW_PATH),)
+         LOCAL_C_INCLUDES += device/qcom/common/cryptfs_hw
+@@ -55,6 +61,7 @@
+ 
+ 
+ 
++ifeq ($(TW_INCLUDE_CRYPTO),true)
+ include $(CLEAR_VARS)
+ LOCAL_MODULE := twrpdec
+ LOCAL_MODULE_TAGS := optional
+@@ -108,5 +115,6 @@
+ 
+ LOCAL_WHOLE_STATIC_LIBRARIES += libscrypttwrp_static
+ include $(BUILD_EXECUTABLE)
++endif
+ 
+ endif
+--- a/crypto/fde/cryptfs.cpp
++++ b/crypto/fde/cryptfs.cpp
+@@ -133,18 +133,36 @@
+ #define RETRY_MOUNT_ATTEMPTS 10
+ #define RETRY_MOUNT_DELAY_SECONDS 1
+ 
+-#define CREATE_CRYPTO_BLK_DEV_FLAGS_ALLOW_ENCRYPT_OVERRIDE (1)
++#define CREATE_CRYPTO_BLK_DEV_FLAGS_ALLOW_ENCRYPT_OVERRIDE (1U)
++#define CREATE_CRYPTO_BLK_DEV_FLAGS_READ_ONLY (1U << 1)
+ 
+ static unsigned char saved_master_key[MAX_KEY_LEN];
+ static char *saved_mount_point;
+ static int  master_key_saved = 0;
+-static struct crypt_persist_data *persist_data = NULL;
+-
+-static int previous_type;
++static struct crypt_persist_data *persist_data UNUSED = NULL;
++
++static int previous_type UNUSED;
+ 
+ static char key_fname[PROPERTY_VALUE_MAX] = "";
+ static char real_blkdev[PROPERTY_VALUE_MAX] = "";
+ static char file_system[PROPERTY_VALUE_MAX] = "";
++
++static void secure_memzero(void* data, size_t size)
++{
++  volatile unsigned char* cursor = static_cast<volatile unsigned char*>(data);
++  while (size-- > 0) {
++    *cursor++ = 0;
++  }
++}
++
++static bool secure_memeq(const unsigned char* lhs, const unsigned char* rhs, size_t size)
++{
++  unsigned char difference = 0;
++  for (size_t index = 0; index < size; ++index) {
++    difference |= lhs[index] ^ rhs[index];
++  }
++  return difference == 0;
++}
+ 
+ static void get_blkdev_size(int fd, unsigned long *nr_sec)
+ {
+@@ -1035,7 +1053,7 @@
+ 
+ static int load_crypto_mapping_table(struct crypt_mnt_ftr *crypt_ftr,
+         const unsigned char *master_key, const char *real_blk_name,
+-        const char *name, int fd, const char *extra_params) {
++        const char *name, int fd, const char *extra_params, uint32_t flags) {
+   alignas(struct dm_ioctl) char buffer[DM_CRYPT_BUF_SIZE];
+   struct dm_ioctl *io;
+   struct dm_target_spec *tgt;
+@@ -1045,6 +1063,7 @@
+   char master_key_ascii[MAX_KEY_LEN * 2 + 1];
+   size_t buff_offset;
+   int i;
++  int result;
+ 
+   io = (struct dm_ioctl *) buffer;
+ 
+@@ -1052,6 +1071,9 @@
+   tgt = (struct dm_target_spec *) &buffer[sizeof(struct dm_ioctl)];
+ 
+   ioctl_init(io, DM_CRYPT_BUF_SIZE, name, 0);
++  if (flags & CREATE_CRYPTO_BLK_DEV_FLAGS_READ_ONLY) {
++    io->flags |= DM_READONLY_FLAG;
++  }
+   io->target_count = 1;
+   tgt->status = 0;
+   tgt->sector_start = 0;
+@@ -1104,10 +1126,14 @@
+ 
+   if (i == TABLE_LOAD_RETRIES) {
+     /* We failed to load the table, return an error */
+-    return -1;
++    result = -1;
+   } else {
+-    return i + 1;
+-  }
++    result = i + 1;
++  }
++
++  secure_memzero(master_key_ascii, sizeof(master_key_ascii));
++  secure_memzero(buffer, sizeof(buffer));
++  return result;
+ }
+ 
+ static int get_dm_crypt_version(int fd, const char *name,  int *version)
+@@ -1171,6 +1197,7 @@
+     int retval = -1;
+     int version[3];
+     int load_count;
++    bool device_created = false;
+ #ifdef CONFIG_HW_DISK_ENCRYPTION
+     char encrypted_state[PROPERTY_VALUE_MAX] = {0};
+     char progress[PROPERTY_VALUE_MAX] = {0};
+@@ -1192,6 +1219,7 @@
+         SLOGE("Cannot create dm-crypt device %s: %s\n", name, strerror(errno));
+         goto errout;
+     }
++    device_created = true;
+ 
+     /* Get the device status, in particular, the name of it's device file */
+     ioctl_init(io, DM_CRYPT_BUF_SIZE, name, 0);
+@@ -1239,7 +1267,7 @@
+       }
+     }
+     load_count = load_crypto_mapping_table(crypt_ftr, master_key, real_blk_name, name, fd,
+-                                           extra_params);
++                                           extra_params, flags);
+ #else
+     if (!get_dm_crypt_version(fd, name, version)) {
+         /* Support for allow_discards was added in version 1.11.0 */
+@@ -1251,7 +1279,8 @@
+         extra_params_vec.push_back(std::string("allow_encrypt_override")); // Used to be extra_params_vec.emplace_back("allow_encrypt_override"); but this won't compile in 5.1 trees
+     }
+     load_count = load_crypto_mapping_table(crypt_ftr, master_key, real_blk_name, name, fd,
+-                                           extra_params_as_string(extra_params_vec).c_str());
++                                           extra_params_as_string(extra_params_vec).c_str(),
++                                           flags);
+ #endif
+     if (load_count < 0) {
+         SLOGE("Cannot load dm-crypt mapping table.\n");
+@@ -1272,7 +1301,12 @@
+     retval = 0;
+ 
+ errout:
++  secure_memzero(buffer, sizeof(buffer));
+   close(fd);   /* If fd is <0 from a failed open call, it's safe to just ignore the close error */
++
++  if (retval != 0 && device_created) {
++      delete_crypto_blk_dev(name);
++  }
+ 
+   return retval;
+ }
+@@ -1388,46 +1422,70 @@
+ {
+   unsigned char ikey[INTERMEDIATE_BUF_SIZE] = { 0 };
+   EVP_CIPHER_CTX d_ctx;
+-  int decrypted_len, final_len;
++  int decrypted_len = 0;
++  int final_len = 0;
++  int result = -1;
++  bool cipher_initialized = false;
++
++  if (intermediate_key && intermediate_key_size) {
++    *intermediate_key = NULL;
++    *intermediate_key_size = 0;
++  }
+ 
+   /* Turn the password into an intermediate key and IV that can decrypt the
+      master key */
+   if (kdf(passwd, salt, ikey, kdf_params)) {
+     SLOGE("kdf failed\n");
+-    return -1;
++    goto out;
+   }
+ 
+   /* Initialize the decryption engine */
+   EVP_CIPHER_CTX_init(&d_ctx);
++  cipher_initialized = true;
+   if (! EVP_DecryptInit_ex(&d_ctx, EVP_aes_128_cbc(), NULL, ikey, ikey+INTERMEDIATE_KEY_LEN_BYTES)) {
+-    return -1;
++    goto out;
+   }
+   EVP_CIPHER_CTX_set_padding(&d_ctx, 0); /* Turn off padding as our data is block aligned */
+   /* Decrypt the master key */
+   if (! EVP_DecryptUpdate(&d_ctx, decrypted_master_key, &decrypted_len,
+                             encrypted_master_key, keysize)) {
+-    return -1;
++    goto out;
+   }
+   if (! EVP_DecryptFinal_ex(&d_ctx, decrypted_master_key + decrypted_len, &final_len)) {
+-    return -1;
++    goto out;
+   }
+ 
+   if (decrypted_len + final_len != static_cast<int>(keysize)) {
+-    return -1;
++    goto out;
+   }
+ 
+   /* Copy intermediate key if needed by params */
+   if (intermediate_key && intermediate_key_size) {
+     *intermediate_key = (unsigned char*) malloc(INTERMEDIATE_KEY_LEN_BYTES);
+-    if (*intermediate_key) {
+-      memcpy(*intermediate_key, ikey, INTERMEDIATE_KEY_LEN_BYTES);
+-      *intermediate_key_size = INTERMEDIATE_KEY_LEN_BYTES;
+-    }
+-  }
+-
+-  EVP_CIPHER_CTX_cleanup(&d_ctx);
+-
+-  return 0;
++    if (!*intermediate_key) {
++      goto out;
++    }
++    memcpy(*intermediate_key, ikey, INTERMEDIATE_KEY_LEN_BYTES);
++    *intermediate_key_size = INTERMEDIATE_KEY_LEN_BYTES;
++  }
++
++  result = 0;
++
++out:
++  if (cipher_initialized) {
++    EVP_CIPHER_CTX_cleanup(&d_ctx);
++  }
++  secure_memzero(ikey, sizeof(ikey));
++  if (result != 0) {
++    secure_memzero(decrypted_master_key, keysize);
++    if (intermediate_key && *intermediate_key) {
++      secure_memzero(*intermediate_key, *intermediate_key_size);
++      free(*intermediate_key);
++      *intermediate_key = NULL;
++      *intermediate_key_size = 0;
++    }
++  }
++  return result;
+ }
+ 
+ static void get_kdf_func(struct crypt_mnt_ftr *ftr, kdf_func *kdf, void** kdf_params)
+@@ -1465,6 +1523,200 @@
+     return ret;
+ }
+ 
++static int read_crypt_ftr_readonly(const char* key_location,
++                                   struct crypt_mnt_ftr* crypt_ftr)
++{
++  if (!key_location || !crypt_ftr || key_location[0] != '/' ||
++      !strcmp(key_location, KEY_IN_FOOTER)) {
++    SLOGE("Read-only FDE probe requires a separate metadata block device\n");
++    return -1;
++  }
++
++  memset(crypt_ftr, 0, sizeof(*crypt_ftr));
++  int fd = open(key_location, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) {
++    SLOGE("Cannot open metadata block device for read-only FDE probe: %s\n",
++          strerror(errno));
++    return -1;
++  }
++
++  int result = -1;
++  struct stat statbuf;
++  ssize_t bytes_read;
++  if (fstat(fd, &statbuf) != 0) {
++    SLOGE("Cannot stat metadata block device: %s\n", strerror(errno));
++    goto out;
++  }
++  if (!S_ISBLK(statbuf.st_mode) &&
++      !(S_ISREG(statbuf.st_mode) && statbuf.st_size == CRYPT_FOOTER_OFFSET)) {
++    SLOGE("Metadata source is neither a block device nor a 16 KiB footer file\n");
++    goto out;
++  }
++
++  bytes_read = pread64(fd, crypt_ftr, sizeof(*crypt_ftr), 0);
++  if (bytes_read != static_cast<ssize_t>(sizeof(*crypt_ftr))) {
++    SLOGE("Cannot read complete FDE footer: %s\n",
++          bytes_read < 0 ? strerror(errno) : "short read");
++    goto out;
++  }
++
++  result = 0;
++
++out:
++  close(fd);
++  return result;
++}
++
++static int validate_probe_footer(const struct crypt_mnt_ftr* crypt_ftr,
++                                 const char* block_device)
++{
++  if (crypt_ftr->magic != CRYPT_MNT_MAGIC ||
++      crypt_ftr->major_version != CURRENT_MAJOR_VERSION ||
++      crypt_ftr->minor_version != CURRENT_MINOR_VERSION ||
++      crypt_ftr->ftr_size != sizeof(*crypt_ftr)) {
++    SLOGE("FDE footer version or size does not match the M16 profile\n");
++    return -1;
++  }
++  if (crypt_ftr->flags != 0 || crypt_ftr->keysize != KEY_LEN_BYTES ||
++      crypt_ftr->crypt_type != CRYPT_TYPE_DEFAULT ||
++      crypt_ftr->kdf_type != KDF_SCRYPT) {
++    SLOGE("FDE footer flags, key size, password type, or KDF is unsupported\n");
++    return -1;
++  }
++  if (crypt_ftr->N_factor != 15 || crypt_ftr->r_factor != 3 ||
++      crypt_ftr->p_factor != 1) {
++    SLOGE("FDE footer scrypt parameters do not match the M16 profile\n");
++    return -1;
++  }
++  if (strnlen(reinterpret_cast<const char*>(crypt_ftr->crypto_type_name),
++              sizeof(crypt_ftr->crypto_type_name)) ==
++          sizeof(crypt_ftr->crypto_type_name) ||
++      strcmp(reinterpret_cast<const char*>(crypt_ftr->crypto_type_name),
++             "aes-cbc-essiv:sha256")) {
++    SLOGE("FDE footer cipher does not match the M16 profile\n");
++    return -1;
++  }
++  if (!block_device || block_device[0] != '/') {
++    SLOGE("Invalid userdata block device path\n");
++    return -1;
++  }
++
++  int fd = open(block_device, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) {
++    SLOGE("Cannot open userdata block device read-only: %s\n", strerror(errno));
++    return -1;
++  }
++  unsigned long userdata_sectors = 0;
++  get_blkdev_size(fd, &userdata_sectors);
++  close(fd);
++  if (userdata_sectors == 0 || crypt_ftr->fs_size == 0 ||
++      crypt_ftr->fs_size > userdata_sectors) {
++    SLOGE("FDE footer filesystem size is outside the userdata block device\n");
++    return -1;
++  }
++  return 0;
++}
++
++static bool valid_probe_label(const char* label)
++{
++  if (!label || !label[0] || strlen(label) >= DM_NAME_LEN) {
++    return false;
++  }
++  for (const unsigned char* cursor =
++           reinterpret_cast<const unsigned char*>(label);
++       *cursor; ++cursor) {
++    if (!isalnum(*cursor) && *cursor != '_' && *cursor != '-') {
++      return false;
++    }
++  }
++  return true;
++}
++
++int cryptfs_probe_passwd_readonly(const char* block_device,
++                                  const char* key_location,
++                                  const char* fs_type,
++                                  const char* password,
++                                  const char* label,
++                                  char* crypto_blkdev,
++                                  size_t crypto_blkdev_size)
++{
++  if (!block_device || !key_location || !fs_type || !password ||
++      !crypto_blkdev || crypto_blkdev_size < MAXPATHLEN ||
++      strcmp(fs_type, "ext4") || strcmp(password, DEFAULT_PASSWORD) ||
++      !valid_probe_label(label)) {
++    SLOGE("Invalid read-only FDE probe arguments\n");
++    return -1;
++  }
++
++  crypto_blkdev[0] = '\0';
++  struct crypt_mnt_ftr crypt_ftr;
++  unsigned char decrypted_master_key[MAX_KEY_LEN] = { 0 };
++  unsigned char scrypted_intermediate_key[SCRYPT_LEN] = { 0 };
++  unsigned char* intermediate_key = NULL;
++  size_t intermediate_key_size = 0;
++  char local_crypto_blkdev[MAXPATHLEN] = { 0 };
++  bool mapping_created = false;
++  int result = -1;
++
++  do {
++    if (read_crypt_ftr_readonly(key_location, &crypt_ftr) != 0 ||
++        validate_probe_footer(&crypt_ftr, block_device) != 0) {
++      break;
++    }
++    if (decrypt_master_key(password, decrypted_master_key, &crypt_ftr,
++                           &intermediate_key, &intermediate_key_size) != 0 ||
++        !intermediate_key ||
++        intermediate_key_size != INTERMEDIATE_KEY_LEN_BYTES) {
++      SLOGE("Failed to derive the default-password FDE master key\n");
++      break;
++    }
++
++    const int N = 1 << crypt_ftr.N_factor;
++    const int r = 1 << crypt_ftr.r_factor;
++    const int p = 1 << crypt_ftr.p_factor;
++    if (crypto_scrypt(intermediate_key, intermediate_key_size,
++                      crypt_ftr.salt, sizeof(crypt_ftr.salt),
++                      N, r, p, scrypted_intermediate_key,
++                      sizeof(scrypted_intermediate_key)) != 0 ||
++        !secure_memeq(scrypted_intermediate_key,
++                      crypt_ftr.scrypted_intermediate_key,
++                      sizeof(scrypted_intermediate_key))) {
++      SLOGE("Default password does not match the FDE footer\n");
++      break;
++    }
++
++    if (create_crypto_blk_dev(&crypt_ftr, decrypted_master_key, block_device,
++                              local_crypto_blkdev, label,
++                              CREATE_CRYPTO_BLK_DEV_FLAGS_READ_ONLY) != 0) {
++      SLOGE("Failed to create the read-only FDE probe mapping\n");
++      break;
++    }
++    mapping_created = true;
++
++    const size_t path_size = strlen(local_crypto_blkdev) + 1;
++    if (path_size > crypto_blkdev_size) {
++      SLOGE("Output buffer is too small for the dm-crypt path\n");
++      break;
++    }
++    memcpy(crypto_blkdev, local_crypto_blkdev, path_size);
++    result = 0;
++  } while (false);
++
++  if (result != 0 && mapping_created && delete_crypto_blk_dev(label) != 0) {
++    SLOGE("Failed to remove the incomplete read-only FDE probe mapping\n");
++  }
++  if (intermediate_key) {
++    secure_memzero(intermediate_key, intermediate_key_size);
++    free(intermediate_key);
++  }
++  secure_memzero(&crypt_ftr, sizeof(crypt_ftr));
++  secure_memzero(decrypted_master_key, sizeof(decrypted_master_key));
++  secure_memzero(scrypted_intermediate_key,
++                 sizeof(scrypted_intermediate_key));
++  secure_memzero(local_crypto_blkdev, sizeof(local_crypto_blkdev));
++  return result;
++}
++
+ #ifdef CONFIG_HW_DISK_ENCRYPTION
+ static int test_mount_hw_encrypted_fs(struct crypt_mnt_ftr* crypt_ftr,
+              const char *passwd, const char *mount_point, const char *label)
+@@ -1555,7 +1807,7 @@
+   char tmp_mount_point[64];
+   unsigned int orig_failed_decrypt_count;
+   int rc = 0;
+-  int use_keymaster = 0;
++  int use_keymaster UNUSED = 0;
+   unsigned char* intermediate_key = 0;
+   size_t intermediate_key_size = 0;
+   int N = 1 << crypt_ftr->N_factor;
+@@ -1649,7 +1901,7 @@
+  * out_crypto_blkdev must be MAXPATHLEN.
+  */
+ int cryptfs_setup_ext_volume(const char* label, const char* real_blkdev,
+-        const unsigned char* key, int keysize, char* out_crypto_blkdev) {
++        const unsigned char* key, int keysize UNUSED, char* out_crypto_blkdev) {
+     int fd = open(real_blkdev, O_RDONLY|O_CLOEXEC);
+     if (fd == -1) {
+         SLOGE("Failed to open %s: %s\n", real_blkdev, strerror(errno));
+--- a/crypto/fde/cryptfs.h
++++ b/crypto/fde/cryptfs.h
+@@ -30,6 +30,7 @@
+  */
+ 
+ #include <stdbool.h>
++#include <stddef.h>
+ #include <stdint.h>
+ #include <cutils/properties.h>
+ 
+@@ -194,6 +195,13 @@
+ 
+ int cryptfs_check_passwd(const char* pw);
+ int cryptfs_verify_passwd(const char* pw);
++int cryptfs_probe_passwd_readonly(const char* block_device,
++                                  const char* key_location,
++                                  const char* fs_type,
++                                  const char* password,
++                                  const char* label,
++                                  char* crypto_blkdev,
++                                  size_t crypto_blkdev_size);
+ int cryptfs_setup_ext_volume(const char* label, const char* real_blkdev, const unsigned char* key, int keysize, char* out_crypto_blkdev);
+ int cryptfs_revert_ext_volume(const char* label);
+ int cryptfs_get_password_type(void);

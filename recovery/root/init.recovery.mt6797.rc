@@ -1,0 +1,14 @@
+on fs
+    # 原厂 recovery 所需的 MTK USB 充电/枚举切换。
+    write /sys/class/android_usb/android0/enable 1
+    start adbd
+    write /sys/devices/platform/mt_usb/cmode 2
+
+on property:ro.debuggable=1
+    # 恢复正常枚举模式，ADB gadget 由 TWRP 默认 init.recovery.usb.rc 配置。
+    write /sys/devices/platform/mt_usb/cmode 1
+
+on post-fs-data
+    # 原厂 recovery 为 eMMC boot region 建立的兼容链接。
+    symlink /dev/block/mmcblk0boot0 /dev/block/platform/mtk-msdc.0/11230000.msdc0/by-name/preloader_a
+    symlink /dev/block/mmcblk0boot1 /dev/block/platform/mtk-msdc.0/11230000.msdc0/by-name/preloader_b

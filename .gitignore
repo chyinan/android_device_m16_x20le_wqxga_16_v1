@@ -1,0 +1,25 @@
+# 构建产物
+*.img
+*.zip
+out/
+*.pyc
+__pycache__/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 临时文件
+*.tmp
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 不应提交的第三方源码 clone
+tools/twrp-recovery-9.0/
+tools/mkbootimg-droidian/

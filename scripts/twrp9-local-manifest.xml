@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+    <!-- minimal-manifest-twrp 的 twrp-9.0 未列出 frameworks/base/hwui 所需的 skia_deps。 -->
+    <project
+        path="external/skia"
+        name="platform/external/skia"
+        remote="aosp"
+        revision="refs/tags/android-9.0.0_r47"
+        groups="pdk" />
+</manifest>
